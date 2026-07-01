@@ -1,0 +1,26 @@
+Python dependencies:
+openpyxl>=3.1
+numpy>=2.0
+
+Optional Python dependency:
+iterative-stratification>=0.1.9
+
+R dependencies:
+readxl
+readr
+dplyr
+tidyr
+stringr
+ggplot2
+patchwork
+svglite
+ragg
+ggrepel
+
+External services:
+SiliconFlow-compatible chat completions endpoint
+SiliconFlow-compatible embeddings endpoint
+
+Recommended runtimes:
+Python >=3.10
+R >=4.3
