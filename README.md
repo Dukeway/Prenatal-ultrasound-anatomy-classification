@@ -1,137 +1,56 @@
 # Prenatal Ultrasound Anatomy Classification
 
-This repository contains code for evaluating large language model frameworks for prenatal ultrasound anatomy classification and for generating the manuscript figures derived from the evaluation results.
+Software for evaluating an open-weight language model framework for anatomy-based classification of prenatal ultrasound anomaly reports. The study compares zero-shot prompting, nearest-neighbor label transfer, random-case retrieval-augmented generation (RAG), and similarity-based RAG.
 
-## Repository structure
+## Reproduce the reported results
 
-```text
-R/
-  generate_figure2_summary.R        # Figure 2 summary visualization
-  generate_figure3_performance.R    # Figure 3 performance visualization
-  setup_renv.R                      # Optional project-local R package setup
+Install the Python dependencies in a virtual environment. Python 3.10 or later is required; the analysis was verified with NumPy 2.3.5 and openpyxl 3.1.5.
 
-python/
-  run_ultrasound_rag_evaluation.py  # Main evaluation pipeline
-  analyze_zero_shot_qwen35_fast_errors.py
-  report_final_rag_results.py
-  regenerate_metrics_from_checkpoint.py
-  export_csvs_to_autofit_xlsx.py
-
-data/
-  README.md                         # Data placement instructions
-
-outputs/
-  README.md                         # Output directory placeholder
-```
-
-## Data
-
-Place the expert annotation workbook in `data/` before running the evaluation.
-
-Expected workbook structure:
-
-- Sheet 1: internal cohort annotations
-- Sheet 2: external cohort annotations
-- Sheet 3: statistical summary used for Figure 2
-
-Required annotation columns include:
-
-- `abnormal_text`
-- `annotation_json`
-- `anatomical_categories`
-- `category_certainty_pairs`
-
-If the workbook has a different filename, pass it explicitly with `--workbook`.
-
-## Environment
-
-Python 3.10 or later and R 4.3 or later are recommended.
-
-Install Python dependencies:
-
-```bash
+```sh
 python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt
+# Activate .venv, then run:
+python -m pip install -r requirements.txt
 ```
 
-Install R dependencies:
+Place the **four workbooks supplied with the article** in a local directory, using the names `Multimedia Appendix 1.xlsx` through `Multimedia Appendix 4.xlsx` (underscores in place of spaces are accepted). Appendix 1 contains the gold labels, Appendix 2 the evaluation audits, Appendix 3 the independent physician labels, and Appendix 4 the saved predictions, model outputs, and case-level metrics. The archive does not redistribute the case-level workbooks, prompts containing case text, or provider logs.
 
-```r
-source("R/setup_renv.R")
+Run the analysis from the repository root:
+
+```sh
+python python/reproduce.py --appendices /path/to/appendices
 ```
 
-Alternatively, install the R packages listed in `dependencies.txt`.
+The workflow uses saved outputs and makes no API calls. It writes to `outputs/`, which may contain case-level material and should not be shared as a whole.
 
-## Configuration
+| Output directory | Results |
+| --- | --- |
+| `cohorts` | Excerpt lengths, cohort composition, fold assignments summarized by count, and retrieval overlap |
+| `category_performance` | Table 1 and Table 2 inputs, macro category F1, and category-level bootstrap intervals |
+| `paired_statistics` | Case-bootstrap intervals, paired label-swap tests, exact McNemar tests, Holm adjustment, and certainty-stratified results |
+| `physician_agreement` | Exact agreement, binary and four-state Cohen kappa, and case-bootstrap intervals |
+| `output_failure_audit` | Final structured-output and request failure counts and classifications |
+| `exact_text_sensitivity` | Paired comparisons after excluding internal cases with an identical retrieved excerpt |
+| `rag_evaluation_full/error_analysis` | Error profile of Qwen3.5-9B fast zero-shot |
 
-Copy `.env.example` to `.env` and fill in the API key:
+For Figures 2 and 3, install the R packages in `dependencies.txt` with `Rscript --vanilla R/setup_renv.R` (R 4.3.2 was used to verify the figures). Run from the repository root:
 
-```text
-SILICONFLOW_API_KEY=replace_with_your_key
-SILICONFLOW_BASE_URL=https://api.siliconflow.cn/v1
-EVAL_WORKBOOK=data/annotation_workbook.xlsx
-EVAL_OUTPUT_DIR=outputs/rag_evaluation_full
+```sh
+Rscript --vanilla R/generate_figure2_summary.R
+Rscript --vanilla R/generate_figure3_performance.R
 ```
 
-The main pipeline supports two modes:
+Figure 2 uses the aggregate workbook in `data/`. Figure 3 requires the offline workflow above. Panels a and b select the highest-scoring configuration separately for each framework and cohort and plot 95% case-bootstrap confidence intervals conditional on those selections. Internal micro F1 is the mean of the five fold-specific scores; external micro F1 is calculated across the holdout cohort.
 
-- `dry-run`: validates data loading, prompt rendering, JSON parsing, fold construction, and metric logic without external API calls.
-- `api`: runs the full model evaluation using SiliconFlow-compatible chat and embedding endpoints.
+## Run inference separately
 
-## Evaluation
+`python/run_ultrasound_rag_evaluation.py` contains the prompt, evaluation, and retrieval implementation. Validate the input locally with:
 
-Run a dry-run validation:
-
-```bash
-python python/run_ultrasound_rag_evaluation.py --mode dry-run --workbook data/annotation_workbook.xlsx --output-dir outputs/rag_evaluation_dry_run
+```sh
+python python/run_ultrasound_rag_evaluation.py --mode dry-run --workbook "/path/to/Multimedia Appendix 1.xlsx"
 ```
 
-Run a small API check:
+Live inference requires authorization to send eligible inputs to the API and a local `.env` configured from `.env.example`. The retained implementation and this distribution document the evaluation settings; the original service checkpoint revisions and execution-time Git commit were not recorded. A new provider run is not needed to reproduce the reported statistics. See [study settings](REPRODUCIBILITY.md).
 
-```bash
-python python/run_ultrasound_rag_evaluation.py --mode api --workbook data/annotation_workbook.xlsx --splits external --methods A,D --models Qwen/Qwen3.5-9B --chat-modes fast --max-cases 2 --concurrency 2 --output-dir outputs/rag_evaluation_test
-```
+## Citation and license
 
-Run the full evaluation:
-
-```bash
-python python/run_ultrasound_rag_evaluation.py --mode api --workbook data/annotation_workbook.xlsx --splits all --methods all --models all --chat-modes fast,thinking --concurrency 4 --resume --output-dir outputs/rag_evaluation_full
-```
-
-Summarize results:
-
-```bash
-python python/report_final_rag_results.py
-python python/analyze_zero_shot_qwen35_fast_errors.py
-python python/export_csvs_to_autofit_xlsx.py
-```
-
-## Figures
-
-Figure 2 uses the statistical summary sheet from the annotation workbook. Put the workbook in `data/summary_data.xlsx`, or leave one `.xlsx` workbook in the project root.
-
-```bash
-Rscript R/generate_figure2_summary.R
-```
-
-Figure 3 uses the metric and error-analysis outputs from `outputs/rag_evaluation_full`.
-
-```bash
-Rscript R/generate_figure3_performance.R
-```
-
-Both figure scripts export editable vector files and high-resolution raster previews.
-
-## Outputs
-
-The evaluation pipeline writes:
-
-- raw model outputs
-- parsed predictions
-- per-case metrics
-- summary metrics
-- internal 5-fold summaries
-- external holdout summaries
-- error-analysis tables
-
-Generated outputs are excluded from version control by default.
+Cite the article and the versioned software archive when using the code. The source code is licensed under the [MIT License](LICENSE). The article's supplementary datasets are not covered by this software license.

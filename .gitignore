@@ -1,6 +1,7 @@
 .env
 .venv/
 renv/library/
+.rlib/
 .Rhistory
 .RData
 __pycache__/
@@ -10,6 +11,8 @@ data/*.xlsx
 data/*.xls
 data/*.csv
 data/*.tsv
+!data/summary_data.xlsx
+Multimedia*.xlsx
 
 outputs/**
 !outputs/

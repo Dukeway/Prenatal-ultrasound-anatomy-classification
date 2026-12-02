@@ -1,3 +1,8 @@
+if (.Platform$OS.type == "windows") {
+  invisible(Sys.setlocale("LC_CTYPE", "English_United States.utf8"))
+}
+.libPaths(c(file.path(getwd(), ".rlib"), .libPaths()))
+
 suppressPackageStartupMessages({
   library(readr)
   library(dplyr)
@@ -133,74 +138,136 @@ sentence_case <- function(x) {
   str_c(str_to_upper(str_sub(x, 1, 1)), str_sub(x, 2))
 }
 
-panel_summary <- function(df, split_label) {
-  df %>%
+bootstrap_replicates <- 10000L
+bootstrap_seed <- 20260919L
+case_metrics <- read_csv(file.path(metrics_dir, "per_case_metrics.csv"), show_col_types = FALSE)
+set.seed(bootstrap_seed)
+
+micro_joint <- function(counts) {
+  totals <- colSums(counts)
+  denominator <- 2 * totals[1] + totals[2] + totals[3]
+  if (denominator == 0) return(0)
+  2 * totals[1] / denominator
+}
+
+selected_configuration_ci <- function(df, split_label) {
+  selected <- df %>%
+    group_by(method) %>%
+    arrange(desc(micro_joint_f1), model, mode, .by_group = TRUE) %>%
+    slice_head(n = 1) %>%
+    ungroup() %>%
     mutate(
       method = factor(method, levels = method_levels),
       method_label = format_method(as.character(method)),
       config_label = if_else(
         method == "B_nearest_neighbor",
-        "Embedding Top-1",
-        str_c(str_replace(model, "^.*/", ""), " ", mode)
+        "BAAI/bge-m3\nTop-1",
+        str_c(str_replace(model, "^.*/", ""), "\n", mode)
       )
-    ) %>%
-    group_by(method, method_label) %>%
-    summarise(
-      split = split_label,
-      n_configurations = n(),
-      mean_joint_f1 = mean(micro_joint_f1, na.rm = TRUE),
-      sd_joint_f1 = if_else(n() > 1, sd(micro_joint_f1, na.rm = TRUE), 0),
-      min_joint_f1 = min(micro_joint_f1, na.rm = TRUE),
-      max_joint_f1 = max(micro_joint_f1, na.rm = TRUE),
-      micro_joint_f1 = mean(micro_joint_f1, na.rm = TRUE),
-      .groups = "drop"
-    )
+    ) %>% arrange(method)
+
+  detail <- list()
+  draws <- list()
+  result <- lapply(seq_len(nrow(selected)), function(i) {
+    config <- selected[i, ]
+    cases <- case_metrics %>%
+      filter(validation_split == split_label, method == as.character(config$method),
+             model == config$model, mode == config$mode) %>%
+      arrange(fold, case_id)
+    expected_n <- if (split_label == "internal_5fold") 254L else 250L
+    stopifnot(nrow(cases) == expected_n, n_distinct(cases$case_id) == expected_n)
+    counts <- as.matrix(cases[, c("joint_tp", "joint_fp", "joint_fn")])
+    stopifnot(!anyNA(counts), all(counts >= 0))
+    strata <- split(seq_len(nrow(cases)), cases$fold)
+    stopifnot(length(strata) == if (split_label == "internal_5fold") 5L else 1L)
+
+    # Resample entire reports within each original fold, keeping the selected
+    # configuration fixed and retaining the original equal-fold estimator.
+    fold_points <- vapply(strata, function(idx) micro_joint(counts[idx, , drop = FALSE]), numeric(1))
+    boot_folds <- vapply(strata, function(idx) {
+      weights <- rmultinom(bootstrap_replicates, length(idx), rep(1 / length(idx), length(idx)))
+      totals <- t(weights) %*% counts[idx, , drop = FALSE]
+      denominator <- 2 * totals[, 1] + totals[, 2] + totals[, 3]
+      ifelse(denominator > 0, 2 * totals[, 1] / denominator, 0)
+    }, numeric(bootstrap_replicates))
+    boot <- rowMeans(boot_folds)
+    estimate <- mean(fold_points)
+    stopifnot(abs(estimate - config$micro_joint_f1) < 1e-10)
+    interval <- unname(quantile(boot, c(0.025, 0.975), type = 7))
+    detail[[i]] <<- cases
+    draws[[i]] <<- tibble(split = split_label, method = as.character(config$method),
+                         model = config$model, mode = config$mode,
+                         replicate = seq_len(bootstrap_replicates), micro_joint_f1 = boot)
+    tibble(split = split_label, method = config$method, method_label = config$method_label,
+           model = config$model, mode = config$mode, config_label = config$config_label,
+           n_cases = nrow(cases), n_folds = length(strata),
+           micro_joint_f1 = estimate, ci_lower = interval[1], ci_upper = interval[2],
+           bootstrap_replicates = bootstrap_replicates, seed = bootstrap_seed,
+           estimator = ifelse(split_label == "internal_5fold", "Mean of five fold-specific micro F1 scores", "Cohort micro F1"),
+           selection = "Highest unrounded score within each framework and validation cohort")
+  })
+  write_csv(bind_rows(detail), file.path(source_dir, paste0(split_label, "_selected_case_metrics.csv")))
+  write_csv(bind_rows(draws), file.path(source_dir, paste0(split_label, "_bootstrap_draws.csv")))
+  bind_rows(result)
 }
 
-internal_panel <- panel_summary(internal, "internal_5fold")
-external_panel <- panel_summary(external, "external_holdout")
+internal_panel <- selected_configuration_ci(internal, "internal_5fold")
+external_panel <- selected_configuration_ci(external, "external_holdout")
 
 write_csv(internal_panel, file.path(source_dir, "panel_a_internal_framework_joint_f1.csv"))
 write_csv(external_panel, file.path(source_dir, "panel_b_external_framework_joint_f1.csv"))
 
-bar_framework <- function(data, y_label = "Joint F1") {
-  ggplot(data, aes(x = method_label, y = mean_joint_f1, fill = method)) +
-    geom_col(width = 0.62, colour = "white", linewidth = 0.35) +
-    geom_errorbar(
-      aes(ymin = pmax(0, mean_joint_f1 - sd_joint_f1), ymax = pmin(1, mean_joint_f1 + sd_joint_f1)),
-      width = 0.16,
-      linewidth = 0.35,
-      colour = "#3B4652"
-    ) +
+element_grob.element_framework_text <- function(element, ...) {
+  grob <- NextMethod()
+  text <- grob$children[[1]]
+  labels <- strsplit(text$label, "\n", fixed = TRUE)
+  stopifnot(all(lengths(labels) == 3L))
+  n <- length(labels)
+  indices <- rep(seq_len(n), each = 3L)
+  text$label <- unlist(labels, use.names = FALSE)
+  text$x <- rep(text$x, length.out = n)[indices]
+  text$y <- rep(text$y, length.out = n)[indices] +
+    grid::unit(rep(c(1, 0, -1), n) * element$size * element$lineheight, "pt")
+  text$gp$font <- rep(c(2L, 1L, 1L), n)
+  grob$children[[1]] <- text
+  grob
+}
+
+best_framework <- function(data, y_label) {
+  data <- data %>% mutate(row = rev(seq_len(n())))
+  row_style <- element_text(size = 5.3, lineheight = 0.95, face = "bold")
+  class(row_style) <- c("element_framework_text", class(row_style))
+  ggplot(data, aes(x = micro_joint_f1, y = row, fill = method)) +
+    geom_segment(aes(x = ci_lower, xend = ci_upper, yend = row),
+                 linewidth = 0.45, colour = "#3B4652") +
+    geom_segment(aes(x = ci_lower, xend = ci_lower, y = row - 0.08, yend = row + 0.08),
+                 linewidth = 0.35, colour = "#3B4652") +
+    geom_segment(aes(x = ci_upper, xend = ci_upper, y = row - 0.08, yend = row + 0.08),
+                 linewidth = 0.35, colour = "#3B4652") +
+    geom_point(shape = 22, size = 1.4, stroke = 0.3, colour = "#3B4652") +
     geom_text(
-      aes(
-        y = pmin(1.105, mean_joint_f1 + coalesce(sd_joint_f1, 0) + 0.070),
-        label = sprintf("%.3f", mean_joint_f1)
-      ),
-      size = 1.9,
-      family = "Arial",
-      colour = "#27313B"
+      aes(y = row + 0.30, label = sprintf("%.3f", micro_joint_f1)),
+      size = 1.9, family = "Arial", colour = "#27313B"
     ) +
-    scale_fill_manual(
-      values = method_fill,
-      labels = unname(method_labels[method_levels]),
-      guide = "none"
-    ) +
-    scale_y_continuous(
-      limits = c(0, 1.13),
-      breaks = seq(0, 1, by = 0.25),
-      expand = expansion(mult = c(0, 0.02))
-    ) +
-    labs(x = NULL, y = y_label) +
+    scale_fill_manual(values = method_fill, guide = "none") +
+    scale_x_continuous(limits = c(0.40, 1.065), breaks = c(0.4, 0.6, 0.8, 1),
+                       labels = function(x) sprintf("%.1f", x), expand = c(0, 0)) +
+    scale_y_continuous(breaks = data$row,
+                       labels = paste(as.character(data$method_label), data$config_label, sep = "\n"),
+                       limits = c(0.5, 4.65), expand = c(0, 0)) +
+    labs(x = "Micro-averaged joint F1", y = y_label) +
     theme(
-      axis.text.x = element_text(angle = 35, hjust = 1, vjust = 1),
-      axis.line.x = element_blank(),
-      axis.ticks.x = element_blank()
+      axis.text.y = row_style,
+      axis.text.x = element_text(size = 5.5),
+      axis.title.x = element_text(size = 6, margin = margin(t = 3)),
+      axis.title.y = element_text(size = 6, margin = margin(r = 3)),
+      axis.line.y = element_blank(), axis.ticks.y = element_blank(),
+      plot.margin = margin(3, 3, 3, 4)
     )
 }
 
-p_a <- bar_framework(internal_panel, "Joint F1\nInternal hospital")
-p_b <- bar_framework(external_panel, "Joint F1\nExternal hospital")
+p_a <- best_framework(internal_panel, "Internal hospital (n = 254)")
+p_b <- best_framework(external_panel, "External hospital (n = 250)")
 
 legend_methods <- tibble(
   method = factor(method_levels, levels = method_levels),
@@ -472,8 +539,8 @@ top_row <- wrap_elements(full = p_a) + wrap_elements(full = p_b) + wrap_elements
 bottom_row <- wrap_elements(full = p_d) + wrap_elements(full = p_e) +
   plot_layout(widths = c(0.85, 1.15))
 
-fig3 <- top_row / p_c / bottom_row +
-  plot_layout(heights = c(0.95, 1.45, 2.05))
+fig3 <- wrap_elements(full = top_row) / p_c / wrap_elements(full = bottom_row) +
+  plot_layout(heights = c(1.10, 1.45, 2.05))
 
 save_pub_r <- function(plot, filename, width_mm = 183, height_mm = 135, dpi = 600) {
   width_in <- width_mm / 25.4
@@ -497,25 +564,4 @@ save_pub_r <- function(plot, filename, width_mm = 183, height_mm = 135, dpi = 60
 }
 
 figure_base <- file.path(out_dir, "figure3_performance_comparison")
-save_pub_r(fig3, figure_base, width_mm = 183, height_mm = 165, dpi = 600)
-
-qa <- c(
-  "# Figure 3 QA note",
-  "",
-  "Backend: R only.",
-  "Archetype: quantitative grid.",
-  "Core claim: similarity-based RAG improves or maintains joint-label performance across validation settings, while Qwen3.5-9B fast zero-shot errors are dominated by certainty mismatches.",
-  "Data sources: complete internal 5-fold summary, external holdout summary, and Qwen3.5-9B fast zero-shot error analysis from the full evaluation output.",
-  "Panels: a internal 5-fold framework-level mean joint F1; b external holdout framework-level mean joint F1; c top external configurations ranked by mean joint F1; d Qwen3.5-9B fast external trajectory; e Qwen3.5-9B fast zero-shot error profile across error type, validation split, certainty direction, and gold-category error rate.",
-  "Figure size: 183 mm x 165 mm.",
-  "Font: Arial requested through ggplot devices; fallback may be used if Arial is unavailable to the device.",
-  "In-figure title/caption: none.",
-  "Exports: SVG, PDF, TIFF 600 dpi, and PNG preview.",
-  "Source data: per-panel CSV files in source_data/.",
-  paste0("Internal total cases checked: ", unique(internal$n_cases_total)[1], "."),
-  paste0("External holdout cases checked: ", unique(external$n_cases)[1], "."),
-  paste0("Qwen3.5-9B fast zero-shot joint exact errors: ", sum(error_comp$n), ".")
-)
-writeLines(qa, file.path(out_dir, "figure3_qa_note.md"))
-
-message("Wrote Figure 3 outputs to: ", normalizePath(out_dir, winslash = "/", mustWork = FALSE))
+save_pub_r(fig3, figure_base, width_mm = 183, height_mm = 170, dpi = 600)

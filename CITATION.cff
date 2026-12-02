@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "Please cite the versioned software archive and the associated article."
+title: "Prenatal Ultrasound Anatomy Classification"
+type: software
+authors:
+  - family-names: Zhong
+    given-names: Wei
+version: 1.0.0
+repository-code: "https://github.com/Dukeway/Prenatal-ultrasound-anatomy-classification"
+license: MIT

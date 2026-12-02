@@ -26,15 +26,8 @@ source_dir <- file.path(output_dir, "source_data")
 dir.create(source_dir, recursive = TRUE, showWarnings = FALSE)
 
 xlsx_path <- file.path("data", "summary_data.xlsx")
-if (!file.exists(xlsx_path)) {
-  xlsx_files <- list.files(pattern = "\\.xlsx$", full.names = TRUE)
-  if (length(xlsx_files) != 1) {
-    stop("Expected exactly one Excel workbook in the project folder; found ", length(xlsx_files), ".")
-  }
-  xlsx_path <- xlsx_files[[1]]
-}
 
-sheet_index <- 3
+sheet_index <- 1
 
 clean_label <- function(x) {
   x <- gsub("[_|]+", " ", x)
@@ -108,7 +101,7 @@ cohort_colors <- c(
   "External cohort" = unname(palette["external"])
 )
 
-overview_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A5:D10", col_names = FALSE)
+overview_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A4:D9", col_names = FALSE)
 overview <- tibble(
   metric_raw = as.character(overview_raw[[1]][-1]),
   internal = as.numeric(overview_raw[[2]][-1]),
@@ -116,7 +109,7 @@ overview <- tibble(
   total = as.numeric(overview_raw[[4]][-1])
 )
 
-category_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A14:J26", col_names = FALSE)
+category_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A13:J25", col_names = FALSE)
 category <- tibble(
   category = as.character(category_raw[[1]][-1]),
   internal_cases = as.numeric(category_raw[[2]][-1]),
@@ -131,7 +124,7 @@ category <- tibble(
 ) %>%
   mutate(category_label = clean_label(category))
 
-certainty_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A30:G33", col_names = FALSE)
+certainty_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A29:G32", col_names = FALSE)
 certainty <- tibble(
   certainty = as.character(certainty_raw[[1]][-1]),
   internal_entries = as.numeric(certainty_raw[[2]][-1]),
@@ -143,7 +136,7 @@ certainty <- tibble(
 ) %>%
   mutate(certainty_label = sentence_case(clean_label(certainty)))
 
-burden_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A37:G42", col_names = FALSE)
+burden_raw <- read_excel(xlsx_path, sheet = sheet_index, range = "A36:G41", col_names = FALSE)
 burden <- tibble(
   abnormality_entries_per_case = seq_len(nrow(burden_raw) - 1),
   internal_cases = as.numeric(burden_raw[[2]][-1]),
@@ -155,10 +148,10 @@ burden <- tibble(
 )
 
 stopifnot(
-  overview$total[overview$metric_raw == "\u75c5\u4f8b\u6570"] == 504,
-  overview$internal[overview$metric_raw == "\u75c5\u4f8b\u6570"] == 254,
-  overview$external[overview$metric_raw == "\u75c5\u4f8b\u6570"] == 250,
-  overview$total[overview$metric_raw == "JSON\u5f02\u5e38\u6761\u76ee\u6570"] == 673
+  overview$total[overview$metric_raw == "Number of cases"] == 504,
+  overview$internal[overview$metric_raw == "Number of cases"] == 254,
+  overview$external[overview$metric_raw == "Number of cases"] == 250,
+  overview$total[overview$metric_raw == "JSON abnormality entries"] == 673
 )
 
 if (any(grepl("[_|]", category$category_label))) {
@@ -166,9 +159,9 @@ if (any(grepl("[_|]", category$category_label))) {
 }
 
 metric_map <- c(
-  "\u75c5\u4f8b\u6570" = "Cases",
-  "JSON\u5f02\u5e38\u6761\u76ee\u6570" = "Abnormality entries",
-  "\u6bcf\u4f8b\u5e73\u5747\u5f02\u5e38\u6761\u76ee\u6570" = "Entries per case"
+  "Number of cases" = "Cases",
+  "JSON abnormality entries" = "Abnormality entries",
+  "Mean abnormality entries per case" = "Entries per case"
 )
 
 overview_long <- overview %>%
@@ -453,29 +446,3 @@ export_sizes <- file.info(exported)$size
 if (any(is.na(export_sizes) | export_sizes <= 0)) {
   stop("One or more exported figure files are missing or empty.")
 }
-
-svg_text <- paste(readLines(paste0(figure_stem, ".svg"), warn = FALSE), collapse = "\n")
-qa_checks <- c(
-  "Core conclusion: internal and external prenatal ultrasound cohorts show distinct anatomical-category distributions within a shared abnormality-burden framework.",
-  "Figure archetype: quantitative grid.",
-  paste0("Backend: R only; R version ", R.version.string, "."),
-  paste0("Final size: ", figure_width_mm, " mm x ", figure_height_mm, " mm; TIFF dpi: ", export_dpi, "."),
-  "Export formats: SVG, PDF, TIFF, PNG.",
-  "Font contract: Arial requested with sans-serif fallback through R graphics devices.",
-  "Panel labels: lowercase patchwork tags a-e.",
-  "Source data: one CSV per panel in source_data/.",
-  paste0("Parsed totals: internal cases = ", overview$internal[overview$metric_raw == '\u75c5\u4f8b\u6570'],
-         "; external cases = ", overview$external[overview$metric_raw == '\u75c5\u4f8b\u6570'],
-         "; total cases = ", overview$total[overview$metric_raw == '\u75c5\u4f8b\u6570'],
-         "; total abnormality entries = ", overview$total[overview$metric_raw == 'JSON\u5f02\u5e38\u6761\u76ee\u6570'], "."),
-  paste0("SVG text nodes present: ", grepl("<text", svg_text, fixed = TRUE), "."),
-  paste0("No underscore or pipe in figure category labels: ", !any(grepl("[_|]", as.character(category$category_label))), "."),
-  "Image-integrity note: no microscopy or photographic image adjustments were performed; all panels are quantitative plots generated directly from worksheet values."
-)
-
-writeLines(c("# Figure QA note", "", qa_checks), file.path(output_dir, "figure_qa_note.md"))
-
-cat("Figure bundle written to: ", normalizePath(output_dir, winslash = "/", mustWork = TRUE), "\n", sep = "")
-cat("Exports:\n")
-cat(paste0("  - ", normalizePath(exported, winslash = "/", mustWork = TRUE), " (", export_sizes, " bytes)"), sep = "\n")
-cat("\n")
